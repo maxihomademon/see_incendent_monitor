@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>Журнал сообщений · RUTOLL</title>
+  <link rel="icon" href="/static/mark.svg">
+  <link rel="preload" href="/static/inter.woff" as="font" type="font/woff" crossorigin>
+  <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <div id="startup" class="centered"><div class="brand"><img src="/static/mark.svg" alt="">RUTOLL</div></div>
+  <main id="auth" class="centered" hidden>
+    <div class="loginWrap">
+      <div class="brand"><img src="/static/mark.svg" alt="">RUTOLL</div>
+      <form class="loginCard" id="loginForm">
+        <h1>Журнал сообщений</h1>
+        <p>Войдите с учётной записью журнала</p>
+        <label for="username">Логин</label>
+        <input id="username" type="text" name="username" required autocomplete="username" maxlength="100">
+        <label for="password">Пароль</label>
+        <div class="password"><input id="password" type="password" name="password" required autocomplete="current-password" maxlength="1024"><button type="button" class="plain" id="reveal" aria-label="Показать пароль"><i data-icon="eye"></i></button></div>
+        <div id="loginError" class="error" role="alert" hidden></div>
+        <button class="btn primary" type="submit" id="enter">Войти <i data-icon="arrow"></i></button>
+      </form>
+    </div>
+  </main>
+  <div id="journal" hidden>
+    <header class="topbar">
+      <div class="wrap topinner">
+        <div class="brand"><img src="/static/mark.svg" alt="">RUTOLL</div>
+        <span class="divider brandDiv"></span><span class="brandLabel">Мониторинг</span>
+        <div class="spacer"></div>
+        <button id="connection" class="connection" title="Параметры подключения"><span class="dot"></span><span id="connectText">RabbitMQ</span><i data-icon="chevDown"></i></button>
+        <span class="divider"></span>
+        <div class="account"><button id="accountButton" aria-label="Моя учётная запись" aria-expanded="false"><span id="avatar"></span><span id="accountName"></span><i data-icon="chevDown"></i></button>
+        <div id="accountMenu" hidden><button id="exit"><i data-icon="logout"></i> Выйти</button></div></div>
+      </div>
+    </header>
+    <main id="settingsPage" hidden>
+      <button class="backLink" id="cancelBroker" hidden><i data-icon="left"></i> К журналу</button>
+      <form class="brokerCard" id="brokerForm" autocomplete="off">
+        <div class="brokerTitle">
+          <div class="brokerMark"><i data-icon="exchange"></i></div>
+          <div><h1>Подключение к RabbitMQ</h1><p>Укажите параметры брокера, доступного с сервера журнала.</p></div>
+        </div>
+        <div class="brokerFields">
+          <div class="addressFields">
+            <label>IP-адрес или DNS-имя<input type="text" id="brokerHost" placeholder="Например, 192.0.2.10" maxlength="253" required spellcheck="false" autocapitalize="off"></label>
+            <label>Порт AMQP<input type="number" id="brokerPort" required min="1" max="65535" inputmode="numeric"></label>
+          </div>
+          <label>Логин RabbitMQ<input type="text" id="brokerLogin" maxlength="255" required placeholder="monitoring" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+          <label>Пароль RabbitMQ<div class="password"><input type="password" id="brokerPassword" maxlength="1024" placeholder="Введите пароль" autocomplete="new-password"><button type="button" class="plain" id="brokerReveal" aria-label="Показать пароль"><i data-icon="eye"></i></button></div></label>
+          <label>Виртуальный хост (vhost)<input type="text" id="brokerVhost" maxlength="255" required placeholder="/" spellcheck="false" autocapitalize="off"></label>
+          <label>Exchange<input type="text" id="brokerExchange" maxlength="255" required placeholder="d5-alerts-exchange" spellcheck="false" autocapitalize="off"></label>
+        </div>
+        <label class="check tls"><input id="brokerTls" type="checkbox"> Использовать TLS (AMQPS)</label>
+        <div class="setupHint"><i data-icon="info"></i><p>Укажите опубликованный порт AMQP, обычно 5672 или 25672. Порт панели управления RabbitMQ для этого не подходит.</p></div>
+        <div class="brokerResult" id="brokerResult" role="status" hidden></div>
+        <div class="brokerActions">
+          <button type="submit" class="btn" id="testBroker"><i data-icon="activity"></i>Проверить</button>
+          <button type="submit" class="btn primary" id="saveBroker"><i data-icon="check"></i>Сохранить и подключить</button>
+        </div>
+      </form>
+      <p class="setupNote">Проверка не создаёт очередь. После подключения журнал получает новые сообщения через временную очередь с привязкой <b>#</b>. Она может повлиять на возврат публикаций с mandatory=true.</p>
+    </main>
+    <main class="wrap content" id="listPage" hidden>
+      <div class="titlebar">
+        <div>
+          <h1>Журнал сообщений</h1>
+          <div class="source"><i data-icon="exchange"></i><span id="exchange"></span><span class="slash">/</span><span id="vhost"></span></div>
+        </div>
+        <div class="actions">
+          <button class="btn" aria-label="Настройки RabbitMQ" id="editBroker" title="Настройки RabbitMQ"><i data-icon="settings"></i>Настройки</button>
+          <button class="btn" id="pause" title="Приостановить обновление списка, сохранив приём сообщений"><i data-icon="pause"></i>Пауза</button>
+          <button class="btn primary" id="download"><i data-icon="download"></i>Экспорт CSV</button>
+        </div>
+      </div>
+      <div id="banner" role="status" hidden></div>
+      <div id="metrics" role="group" aria-label="Состояние сообщения"></div>
+      <section class="panel" aria-label="Список сообщений">
+        <div class="toolbar">
+          <div class="search">
+            <i data-icon="search"></i><input id="query" type="search" autocomplete="off" placeholder="Поиск по коду, тексту или IP" aria-label="Поиск по коду, тексту или IP" maxlength="220">
+          </div>
+          <label class="picker coord"><i data-icon="network"></i><select id="cnpl" aria-label="C.N.P.L."><option value="">Все C.N.P.L.</option></select><i data-icon="chevDown"></i></label>
+          <label class="picker lanes"><i data-icon="road"></i><select id="lane" aria-label="Полоса"><option value="">Все полосы</option></select><i data-icon="chevDown"></i></label>
+          <label class="picker equipment"><i data-icon="box"></i><select id="equipment" aria-label="Тип оборудования"><option value="">Всё оборудование</option></select><i data-icon="chevDown"></i></label>
+          <label class="picker range"><i data-icon="clock"></i><select id="hours" aria-label="Период"><option value="1">За час</option><option value="6">За 6 часов</option><option value="24">За сутки</option><option selected value="168">За 7 дней</option></select><i data-icon="chevDown"></i></label>
+          <button id="more" class="btn square" title="Дополнительные фильтры" aria-label="Дополнительные фильтры" aria-expanded="false"><i data-icon="filters"></i></button>
+          <button id="reset" class="btn square" title="Сбросить фильтры" aria-label="Сбросить фильтры"><i data-icon="reset"></i></button>
+        </div>
+        <div id="extra" hidden>
+          <label class="picker"><select id="stream" aria-label="Формат сообщения"><option value="">Все форматы</option><option value="document">Документы D5</option><option value="technical">Технические</option><option value="unknown">Не распознаны</option></select><i data-icon="chevDown"></i></label>
+          <label class="check"><input id="issues" type="checkbox">Только с замечаниями</label>
+          <label class="check"><input id="unknown" type="checkbox">Без статуса</label>
+          <span class="spacer"></span><span id="pending" class="muted"></span>
+        </div>
+        <div class="mobileSort"><label>Сортировка <select id="mobileSort" aria-label="Сортировка"><option value="received">Время</option><option value="cnpl">C.N.P.L.</option><option value="lane">Полоса</option><option value="equipment">Оборудование</option><option value="code">Код</option></select></label><button class="plain" id="mobileDirection" aria-label="Изменить направление сортировки"><i data-icon="down"></i></button></div>
+        <div class="tableBox">
+          <table>
+            <colgroup><col class="timeCol"><col class="cnplCol"><col class="laneCol"><col class="equipmentCol"><col><col class="actionsCol"></colgroup>
+            <thead><tr>
+              <th><button data-sort="received">Время</button></th>
+              <th><button data-sort="cnpl">C.N.P.L.</button></th>
+              <th><button data-sort="lane">Полоса</button></th>
+              <th><button data-sort="equipment">Оборудование</button></th>
+              <th><button data-sort="code">Код и сообщение</button></th>
+              <th><span class="sr">Действия</span></th>
+            </tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <div class="empty" id="empty" hidden>
+            <div class="emptyArt"><i data-icon="inbox"></i></div>
+            <h2 id="emptyTitle"></h2><p id="emptyHelp"></p>
+            <button id="emptyButton" class="btn" hidden></button>
+          </div>
+        </div>
+        <footer class="paging">
+          <div><span id="counter"></span><span class="divider"></span><label>На странице <select id="limit" aria-label="Сообщений на странице"><option>10</option><option selected>25</option><option>50</option><option>100</option></select></label></div>
+          <nav id="pages" aria-label="Страницы"></nav>
+        </footer>
+      </section>
+      <div class="note"><span id="refresh"></span><span>Время получения · <span id="timezone"></span></span></div>
+    </main>
+  </div>
+  <dialog id="drawer" aria-labelledby="dialogTitle">
+    <div class="drawerHeader"><h2 id="dialogTitle"></h2><button class="plain" id="close" title="Закрыть" aria-label="Закрыть"><i data-icon="x"></i></button></div>
+    <div id="details"></div>
+  </dialog>
+  <div id="toaster" role="status" hidden></div>
+</body>
+</html>

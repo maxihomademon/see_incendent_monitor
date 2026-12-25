@@ -1,0 +1,47 @@
+name: rutoll-messages
+services:
+  journal:
+    image: rutoll-messages:1.1.0
+    pull_policy: never
+    restart: unless-stopped
+    user: "10001:10001"
+    environment:
+      VIEWER_KEY: "${VIEWER_KEY:-}"
+      RABBITMQ_HOST: "${RABBITMQ_HOST:-}"
+      RABBITMQ_PORT: "${RABBITMQ_PORT:-}"
+      RABBITMQ_USER: "${RABBITMQ_USER:-}"
+      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:-}"
+      RABBITMQ_VHOST: "${RABBITMQ_VHOST:-}"
+      RABBITMQ_EXCHANGE: "${RABBITMQ_EXCHANGE:-}"
+      RUTOLL_ADMIN_USER: "${RUTOLL_ADMIN_USER:?}"
+      RUTOLL_ADMIN_PASSWORD_HASH: "${RUTOLL_ADMIN_PASSWORD_HASH:?}"
+    ports:
+      - "${VIEW_BIND:?}:${VIEW_PORT:?}:8080"
+    volumes:
+      - journal:/data
+    read_only: true
+    tmpfs:
+      - "/tmp:size=16m,mode=1777,noexec,nosuid,nodev"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 96
+    logging:
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      start_period: 12s
+      start_interval: 2s
+      retries: 4
+networks:
+  default:
+    name: "${VIEW_NETWORK:?}"
+    external: ${VIEW_EXTERNAL:-true}
+volumes:
+  journal:

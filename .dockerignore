@@ -1,0 +1,6 @@
+*
+!requirements.txt
+!viewer/
+!viewer/**
+**/__pycache__
+**/*.pyc

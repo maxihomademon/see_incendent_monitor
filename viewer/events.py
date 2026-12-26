@@ -132,6 +132,8 @@ def parse(body, routing_key='', message_id='', headers=None, received=0):
     timestamp = pick(event.get('timestamp'), alert.get('endsAt') if kind == 'recovery' else '',
                      alert.get('startsAt'), packet.get('timestamp'), packet.get('received_at'))
     happened = event_time(timestamp)
+    started = event_time(pick(meta.get('starts_at'), alert.get('startsAt')))
+    fingerprint = pick(payload.get('id'),alert.get('fingerprint'))
     if stream == 'document':
         if not CODE.fullmatch(pick(event.get('code'))):
             notes.append('Поле payload.event.code отсутствует или не соответствует формату D5.')
@@ -185,7 +187,8 @@ def parse(body, routing_key='', message_id='', headers=None, received=0):
         code = 'БЕЗ КОДА'
     if not description:
         description = notes[0] if notes else 'Описание отсутствует'
-    return dict(received=received, happened=happened, cnpl=cnpl, lane=lane, equipment=equipment,
+    return dict(received=received, happened=happened, started=started, fingerprint=fingerprint,
+                cnpl=cnpl, lane=lane, equipment=equipment,
                 role=role, section=section, address=address, device=device, code=code, kind=kind,
                 summary=summary, description=description, stream=stream, route=route, ref=ref,
                 mid=pick(message_id, headers.get('event_id'), meta.get('event_id'), packet.get('uuid')),

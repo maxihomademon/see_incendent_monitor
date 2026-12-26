@@ -5,6 +5,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from . import incidents
 from .events import natural
 
 KINDS = ('problem', 'repeat', 'recovery', 'unknown')
@@ -95,6 +96,8 @@ class Journal:
                 db.execute("ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT ''")
                 db.execute('UPDATE events SET source=?',(initial_source,))
             db.execute('CREATE INDEX IF NOT EXISTS by_source ON events(source,id)')
+            db.commit()
+            incidents.initialize(db)
             self.trim(db, now_ms())
 
     @contextmanager
@@ -136,6 +139,9 @@ class Journal:
                                 data['equipment'], data['code'], natural(data['cnpl']), natural(data['lane']),
                                 int(bool(data['notes'])), search, info, amount, data.get('source',''))).lastrowid
             db.execute('INSERT INTO bodies VALUES (?,?)', (ident, raw))
+            incidents.update(db,ident,data)
+            if ident % 128 == 0:
+                incidents.bound(db)
             self.trim(db, now_ms())
         return ident
 
@@ -143,6 +149,12 @@ class Journal:
         with self.open() as db:
             row = db.execute('SELECT info,raw,source FROM events JOIN bodies USING(id) WHERE id=?', (ident,)).fetchone()
             return dict(json.loads(row[0]), id=ident, raw=row[1], source=row[2]) if row else None
+
+    def active(self, source, lane=None, cnpl=None, page=1, limit=50):
+        with self.open() as db:
+            db.execute('BEGIN')
+            data = incidents.view(db,source,lane,cnpl,page,limit)
+            return dict(data,now=now_ms())
 
     def view(self, params):
         now = now_ms()
@@ -169,7 +181,8 @@ class Journal:
             sql = f'SELECT id,info FROM events WHERE {clause} ORDER BY {ordering(params)} LIMIT ? OFFSET ?'
             rows = [dict(json.loads(row['info']), id=row['id']) for row in db.execute(sql, args+[length,(page-1)*length])]
             return dict(now=end, snapshot=params.get('snapshot',last) if params.get('until') else last, latest=latest, choices=choices, items=rows,
-                        series=series, counts=counts, total=total, page=page, latest_id=last)
+                        series=series, counts=counts, total=total, page=page, latest_id=last,
+                        active_total=incidents.total(db,src))
 
     def export(self, params):
         clause, args, *_ = common(params, now_ms())

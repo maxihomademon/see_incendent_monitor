@@ -224,6 +224,16 @@ def messages(params: Annotated[Filters, Query()], user: str = Depends(account)):
     return data
 
 
+@app.get('/api/active')
+def active_messages(lane: str | None = Query(None,max_length=80),
+                    cnpl: str | None = Query(None,max_length=80),
+                    page: int = Query(1,ge=1,le=10000),user: str = Depends(account)):
+    status = app.state.receiver.status()
+    data = app.state.journal.active(status['source'],lane,cnpl,page)
+    data['broker'] = status
+    return data
+
+
 @app.get('/api/export.csv')
 def export(params: Annotated[Filters, Query()], user: str = Depends(account)):
     return StreamingResponse(app.state.journal.export(dict(params.model_dump(),source=app.state.receiver.source)),media_type='text/csv; charset=utf-8',

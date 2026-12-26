@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 PROJECT = 'rutoll-messages'
-IMAGE = 'rutoll-messages:1.1.0'
+IMAGE = 'rutoll-messages:1.2.0'
 DOCKER_ENV = {k:v for k,v in os.environ.items() if k in ('HOME','PATH','USER','XDG_RUNTIME_DIR','LANG','LC_ALL') or k.startswith('DOCKER_')}
 BROKER_KEYS = ('RABBITMQ_HOST','RABBITMQ_PORT','RABBITMQ_USER','RABBITMQ_PASSWORD','RABBITMQ_VHOST','RABBITMQ_EXCHANGE')
 ADMIN_KEYS = ('RUTOLL_ADMIN_USER','RUTOLL_ADMIN_PASSWORD_HASH')

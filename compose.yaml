@@ -1,7 +1,7 @@
 name: rutoll-messages
 services:
   journal:
-    image: rutoll-messages:1.1.0
+    image: rutoll-messages:1.2.0
     pull_policy: never
     restart: unless-stopped
     user: "10001:10001"

@@ -32,6 +32,10 @@
       <div class="wrap topinner">
         <div class="brand"><img src="/static/mark.svg" alt="">RUTOLL</div>
         <span class="divider brandDiv"></span><span class="brandLabel">Мониторинг</span>
+        <nav id="viewTabs" role="tablist" aria-label="Раздел журнала" hidden>
+          <button role="tab" id="tabJournal" aria-controls="journalPanel" aria-selected="true"><i data-icon="layers"></i>Журнал</button>
+          <button role="tab" id="tabActive" aria-controls="activePanel" aria-selected="false" tabindex="-1"><i data-icon="activity"></i>Активные<span id="activeTotal" class="incTotal" hidden></span></button>
+        </nav>
         <div class="spacer"></div>
         <button id="connection" class="connection" title="Параметры подключения"><span class="dot"></span><span id="connectText">RabbitMQ</span><i data-icon="chevDown"></i></button>
         <span class="divider"></span>
@@ -40,7 +44,7 @@
       </div>
     </header>
     <main id="settingsPage" hidden>
-      <button class="backLink" id="cancelBroker" hidden><i data-icon="left"></i> К журналу</button>
+      <button class="backLink" id="cancelBroker" hidden><i data-icon="left"></i> <span id="cancelBrokerLabel">К журналу</span></button>
       <form class="brokerCard" id="brokerForm" autocomplete="off">
         <div class="brokerTitle">
           <div class="brokerMark"><i data-icon="exchange"></i></div>
@@ -69,7 +73,7 @@
     <main class="wrap content" id="listPage" hidden>
       <div class="titlebar">
         <div>
-          <h1>Журнал сообщений</h1>
+          <h1 id="pageTitle">Журнал сообщений</h1>
           <div class="source"><i data-icon="exchange"></i><span id="exchange"></span><span class="slash">/</span><span id="vhost"></span></div>
         </div>
         <div class="actions">
@@ -79,6 +83,7 @@
         </div>
       </div>
       <div id="banner" role="status" hidden></div>
+      <div id="journalPanel" role="tabpanel" aria-labelledby="tabJournal">
       <div id="metrics" role="group" aria-label="Состояние сообщения"></div>
       <section class="panel" aria-label="Список сообщений">
         <div class="toolbar">
@@ -123,7 +128,33 @@
           <nav id="pages" aria-label="Страницы"></nav>
         </footer>
       </section>
-      <div class="note"><span id="refresh"></span><span>Время получения · <span id="timezone"></span></span></div>
+      </div>
+      <div id="activePanel" role="tabpanel" aria-labelledby="tabActive" hidden>
+        <aside class="panel lanePanel" aria-label="Выбор полосы">
+          <div class="laneSearch"><div class="search"><i data-icon="search"></i><input id="laneSearch" aria-label="Поиск по полосе или CNPL" type="search" autocomplete="off" placeholder="Полоса или CNPL"></div></div>
+          <div id="laneList"></div>
+        </aside>
+        <label class="picker laneMobile"><i data-icon="road"></i><select id="activeLane" aria-label="Выбор полосы"></select><i data-icon="chevDown"></i></label>
+        <section class="panel incidentPanel" aria-label="Активные ошибки">
+          <header class="incidentHeader">
+            <h2 id="laneTitle">Все полосы</h2><span id="laneTotal" class="incTotal"></span>
+            <div class="spacer"></div>
+            <span class="live" id="liveState"><span class="dot"></span><span id="liveText"></span></span>
+          </header>
+          <div id="incidentList"></div>
+          <div id="noIncidents" class="empty" hidden>
+            <div class="emptyArt" id="activeArt"><i data-icon="check"></i></div>
+            <h2 id="noIncidentsTitle">Активных ошибок нет</h2>
+            <p id="noIncidentsInfo"></p>
+          </div>
+          <div id="activePager" class="paging" hidden>
+            <button type="button" class="btn" id="previousActive"><i data-icon="left"></i>Назад</button>
+            <span id="activeRange"></span>
+            <button type="button" class="btn" id="nextActive">Далее<i data-icon="right"></i></button>
+          </div>
+        </section>
+      </div>
+      <div class="note"><span id="refresh"></span><span id="zoneNote">Время получения · <span id="timezone"></span></span><span id="activeNote" hidden>По полученным сообщениям. Во время отключения можно пропустить восстановление.</span></div>
     </main>
   </div>
   <dialog id="drawer" aria-labelledby="dialogTitle">

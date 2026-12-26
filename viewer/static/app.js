@@ -46,6 +46,165 @@ let current, broker, kind='all', order='received', direction='desc', page=1, fro
 let inFlight, searchTimer, toastTimer, detailId, signature='', active=false
 $('timezone').textContent=Intl.DateTimeFormat().resolvedOptions().timeZone || 'местное время'
 
+let activeView=location.hash==='#active', selectedLane=null, incidentPage=1, incidentData=null
+let lanesRendered='', incidentsRendered=''
+
+function resetIncidents(){
+  selectedLane=incidentData=null
+  incidentPage=1
+  lanesRendered=incidentsRendered=''
+  $('laneSearch').value=''
+  for(const name of ['laneList','activeLane','incidentList','laneTitle','laneTotal','activeTotal'])$(name).replaceChildren()
+  $('noIncidents').hidden=$('activePager').hidden=$('activeTotal').hidden=true
+}
+function showView(){
+  $('listPage').classList.toggle('showActive',activeView)
+  $('journalPanel').hidden=$('pause').hidden=$('download').hidden=$('zoneNote').hidden=activeView
+  $('activePanel').hidden=$('activeNote').hidden=!activeView
+  setText('pageTitle',activeView?'Активные ошибки':'Журнал сообщений')
+  setText('cancelBrokerLabel',activeView?'К активным ошибкам':'К журналу')
+  for(const id of ['tabJournal','tabActive']){
+    const selected=(id==='tabActive')===activeView
+    $(id).setAttribute('aria-selected',String(selected))
+    $(id).tabIndex=selected?0:-1
+  }
+}
+function selectView(next){
+  if(next===activeView)return
+  activeView=next
+  clearTimeout(searchTimer)
+  if(next&&incidentData===null&&$('lane').value&&current){
+    const lane=$('lane').value, cnpl=$('cnpl').value
+    selectedLane={lane,cnpl:cnpl||null}
+  }
+  $('banner').hidden=true
+  setText('refresh','Обновление…')
+  showView()
+  refresh()
+}
+$('tabActive').onclick=()=>{location.hash='active'}
+$('tabJournal').onclick=()=>{location.hash='journal'}
+window.addEventListener('hashchange',()=>selectView(location.hash==='#active'))
+$('viewTabs').onkeydown=ev=>{
+  if(!['ArrowLeft','ArrowRight','Home','End'].includes(ev.key))return
+  ev.preventDefault()
+  const toActive=ev.key==='End'||(ev.key!=='Home'&&!activeView)
+  const tab=$(toActive?'tabActive':'tabJournal')
+  tab.focus()
+  tab.click()
+}
+function incidentParams(){
+  const p=new URLSearchParams({page:incidentPage})
+  if(selectedLane){
+    p.set('lane',selectedLane.lane)
+    if(selectedLane.cnpl!==null)p.set('cnpl',selectedLane.cnpl)
+  }
+  return p
+}
+function laneText(lane){
+  if(!lane)return 'Все полосы'
+  return lane.lane?'Полоса '+lane.lane:lane.cnpl?'Без номера':'Без полосы'
+}
+function selectLane(lane){
+  selectedLane=lane?{lane:lane.lane,cnpl:lane.cnpl}:null
+  incidentPage=1
+  $('incidentList').replaceChildren()
+  incidentsRendered=''
+  $('noIncidents').hidden=$('activePager').hidden=true
+  setText('laneTitle',laneText(selectedLane))
+  setText('laneTotal','…')
+  updateLanes()
+  refresh()
+}
+function counter(id,value){
+  $(id).hidden=false
+  $(id).classList.toggle('raised',value>0)
+  setText(id,num(value))
+}
+function updateLanes(){
+  if(!incidentData)return
+  const filter=$('laneSearch').value.trim().toLowerCase()
+  const {lanes,active_total}=incidentData
+  const key=JSON.stringify([lanes,active_total,selectedLane,filter])
+  if(key===lanesRendered)return
+  lanesRendered=key
+  const selected=selectedLane?lanes.findIndex(l=>l.lane===selectedLane.lane&&l.cnpl===selectedLane.cnpl):-1
+  let choices=[],buttons=[]
+  for(let i=-1;i<lanes.length;i++){
+    const l=lanes[i],name=laneText(l),coord=l?.cnpl?'CNPL '+l.cnpl:'',count=l?.count??active_total
+    const caption=name+(coord?' · '+coord:'')
+    choices.push(new Option(caption+' ('+num(count)+')',String(i),false,i===selected))
+    if(l&&filter&&!caption.toLowerCase().includes(filter))continue
+    buttons.push('<button class="laneChoice" data-lane="'+i+'" aria-pressed="'+(i===selected)+'">'+icon(l?'road':'layers')+
+      '<span class="laneName">'+escapeText(name)+(coord?'<small>'+escapeText(coord)+'</small>':'')+'</span>'+
+      '<span class="laneCount'+(count?' raised':'')+'">'+num(count)+'</span></button>')
+  }
+  if(filter&&buttons.length===1)buttons.push('<p class="laneNone">Полоса не найдена</p>')
+  const focused=document.activeElement?.dataset.lane
+  $('laneList').innerHTML=buttons.join('')
+  if(focused!==undefined)$('laneList').querySelector('[data-lane="'+focused+'"]')?.focus({preventScroll:true})
+  $('activeLane').replaceChildren(...choices)
+}
+$('laneSearch').oninput=updateLanes
+$('laneList').onclick=ev=>{
+  const button=ev.target.closest('[data-lane]')
+  if(button)selectLane(incidentData.lanes[Number(button.dataset.lane)])
+}
+$('activeLane').onchange=()=>selectLane(incidentData.lanes[Number($('activeLane').value)])
+function incidentRow(e){
+  const count=e.count>1?'<span class="hitCount" aria-label="Получено сообщений: '+e.count+'" title="Получено с начала ошибки, включая первое сообщение">'+icon('repeat')+'×'+num(e.count)+'</span>':''
+  return '<div class="incident"><div class="incidentText"><div class="rowHead"><span class="code">'+escapeText(e.code)+
+    '</span><span class="badge problem">Ошибка</span>'+count+'</div><div class="desc">"'+escapeText(e.description)+'"</div></div>'+
+    '<button class="plain" data-incident="'+e.id+'" aria-label="Копировать код и текст" title="Копировать код и текст">'+icon('copy')+'</button></div>'
+}
+$('incidentList').onclick=ev=>{
+  const button=ev.target.closest('[data-incident]')
+  if(button)copy(line(incidentData.items.find(e=>e.id===Number(button.dataset.incident))))
+}
+function liveStatus(online){
+  $('liveState').className=online?'live online':'live'
+  setText('liveText',online?'Обновляется':'Нет обновлений')
+}
+function renderIncidents(d){
+  incidentData=d
+  incidentPage=d.page
+  if(selectedLane){
+    const matching=d.lanes.filter(l=>l.lane===selectedLane.lane&&(selectedLane.cnpl===null||selectedLane.cnpl===l.cnpl))
+    if(selectedLane.cnpl===null&&matching.length===1)selectedLane={lane:matching[0].lane,cnpl:matching[0].cnpl}
+    else if(!matching.length||selectedLane.cnpl===null)d.lanes.unshift({...selectedLane,count:d.total})
+  }
+  updateLanes()
+  setText('laneTitle',laneText(selectedLane))
+  counter('laneTotal',d.total)
+  const online=d.broker.state==='connected'
+  liveStatus(online)
+  const key=d.items.map(e=>e.id).join(',')
+  if(incidentsRendered!==key){
+    $('incidentList').innerHTML=d.items.map(incidentRow).join('')
+    incidentsRendered=key
+  }
+  $('noIncidents').hidden=!!d.total
+  if(!d.total){
+    const waiting=!online||!d.lanes.length
+    $('noIncidents').classList.toggle('waiting',waiting)
+    $('activeArt').innerHTML=icon(waiting?'inbox':'check')
+    setText('noIncidentsTitle',!online?'Нет связи с источником':waiting?'Ожидаем сообщения':'Активных ошибок нет')
+    setText('noIncidentsInfo',!online?'Проверьте подключение к RabbitMQ.':waiting?'Полосы появятся после получения первых оповещений.':selectedLane?'На выбранной полосе нет открытых ошибок.':'В полученных сообщениях нет открытых ошибок.')
+  }
+  $('activePager').hidden=d.total<=d.limit
+  $('previousActive').disabled=d.page<=1
+  $('nextActive').disabled=d.page*d.limit>=d.total
+  setText('activeRange',num((d.page-1)*d.limit+1)+'–'+num(Math.min(d.page*d.limit,d.total))+' из '+num(d.total))
+  setText('refresh',online?'Обновлено в '+time(d.now)+' · каждые 3 с':'Показано последнее известное состояние')
+}
+function turnActive(step){
+  incidentPage+=step
+  refresh()
+  document.querySelector('.incidentPanel').scrollIntoView()
+}
+$('previousActive').onclick=()=>turnActive(-1)
+$('nextActive').onclick=()=>turnActive(1)
+
 function toast(text){
   clearTimeout(toastTimer)
   const box=$('toaster')
@@ -87,6 +246,8 @@ async function api(url,body,signal){
 
 function loginScreen(message=''){
   active=false
+  resetIncidents()
+  $('viewTabs').hidden=true
   hideSettings()
   $('listPage').hidden=true
   inFlight?.abort()
@@ -275,7 +436,7 @@ function status(b){
   const note=$('banner')
   const notices=[]
   if(b.hint)notices.push(escapeText(b.hint)+' <button id="manage">Подключение</button>')
-  if(frozen){
+  if(frozen&&!activeView){
     const count=Math.max(0,current.latest_id-frozen.snapshot)
     notices.push((paused?'Список на паузе':'Список зафиксирован для просмотра страниц')+' с '+time(frozen.until)+'. Новых сообщений во всём журнале — '+num(count)+'. <button id="unfreeze">К новым сообщениям</button>')
   }
@@ -299,7 +460,8 @@ async function refresh(){
   const controller=inFlight=new AbortController()
   const timer=setTimeout(()=>controller.abort('timeout'),12000)
   try{
-    const d=await api('messages?'+filters(),undefined,controller.signal)
+    const url=activeView?'active?'+incidentParams():'messages?'+filters()
+    const d=await api(url,undefined,controller.signal)
     if(controller!==inFlight||!active)return
     if(editing)return
     if(!d.broker.configured){
@@ -309,12 +471,20 @@ async function refresh(){
       showSettings()
       return
     }
-    $('listPage').hidden=false
+    $('listPage').hidden=$('viewTabs').hidden=false
+    showView()
     if(broker&&broker.source!==d.broker.source){
       broker=d.broker
+      resetIncidents()
       paused=false
       frozen=null
       resetFilters()
+      return
+    }
+    counter('activeTotal',d.active_total)
+    if(activeView){
+      renderIncidents(d)
+      status(d.broker)
       return
     }
     current=d
@@ -334,6 +504,7 @@ async function refresh(){
       setText('banner','Не удалось обновить журнал. Повторяем подключение…')
       $('connection').className='connection disconnected'
       setText('connectText','Нет связи с журналом')
+      if(activeView){liveStatus(false);setText('refresh','Не удалось получить текущее состояние')}
     }
   }finally{
     clearTimeout(timer)
@@ -495,7 +666,7 @@ function showSettings(){
   $('drawer').close()
   editing=true
   inFlight?.abort()
-  $('listPage').hidden=true
+  $('listPage').hidden=$('viewTabs').hidden=true
   $('settingsPage').hidden=false
   $('cancelBroker').hidden=!broker.configured
   $('brokerHost').value=broker.host
@@ -545,6 +716,7 @@ $('brokerForm').onsubmit=async ev=>{
       broker=result
       hideSettings()
       if(changed){
+        resetIncidents()
         current=null
         frozen=null
         paused=false

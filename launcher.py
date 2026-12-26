@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 HERE = Path(__file__).resolve().parent
 PROJECT = 'rutoll-messages'
 IMAGE = 'rutoll-messages:1.2.0'
+VOLUME = PROJECT + '_journal'
 DOCKER_ENV = {k:v for k,v in os.environ.items() if k in ('HOME','PATH','USER','XDG_RUNTIME_DIR','LANG','LC_ALL') or k.startswith('DOCKER_')}
 BROKER_KEYS = ('RABBITMQ_HOST','RABBITMQ_PORT','RABBITMQ_USER','RABBITMQ_PASSWORD','RABBITMQ_VHOST','RABBITMQ_EXCHANGE')
 ADMIN_KEYS = ('RUTOLL_ADMIN_USER','RUTOLL_ADMIN_PASSWORD_HASH')
@@ -27,9 +28,9 @@ class Failure(Exception):
     pass
 
 
-def docker(args, error, timeout=60):
+def docker(args, error, timeout=60, stdin=None):
     r = subprocess.run(['docker',*args], cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       text=True, timeout=timeout, env=DOCKER_ENV)
+                       text=True, timeout=timeout, env=DOCKER_ENV, input=stdin)
     if r.returncode:
         reason = r.stderr.lower()
         if 'port is already allocated' in reason or 'address already in use' in reason:
@@ -108,12 +109,18 @@ def check_installation(bind,port):
     existing=docker(['ps','-aq','--filter','label=com.docker.compose.project='+PROJECT],
                     'Не удалось получить состояние Docker.').splitlines()
     matching=False
+    container_key=''
     for ident in existing:
         container=json.loads(docker(['inspect',ident],'Не удалось проверить контейнер журнала.'))[0]
         labels=container['Config']['Labels']
         if labels.get('com.docker.compose.project.working_dir')!=str(HERE) or labels.get('com.docker.compose.service')!='journal':
             raise Failure('Проект rutoll-messages уже используется в другом каталоге. Чужие контейнеры не изменены.')
-        for p in container['NetworkSettings'].get('Ports',{}).get('8080/tcp') or []:
+        if [m.get('Name') for m in container['Mounts'] if m['Destination']=='/data'] != [VOLUME]:
+            raise Failure('У контейнера журнала другой том данных. Проверьте конфигурацию Docker.')
+        for value in container['Config'].get('Env') or []:
+            if value.startswith('VIEWER_KEY='):
+                container_key=value.partition('=')[2]
+        for p in (container['NetworkSettings'].get('Ports') or {}).get('8080/tcp') or []:
             if p.get('HostIp')==bind and int(p['HostPort'])==port:
                 matching=True
     if not matching:
@@ -122,6 +129,113 @@ def check_installation(bind,port):
                 sock.bind((bind,port))
             except OSError:
                 raise Failure(f'Адрес {bind} или порт {port} недоступен. Например, укажите --port 8597.') from None
+    attached=docker(['ps','-aq','--filter','volume='+VOLUME],'Не удалось проверить подключение тома журнала.')
+    if set(attached.splitlines())-set(existing):
+        raise Failure('Том журнала подключён к другому контейнеру. Данные не изменены.')
+    return container_key
+
+
+def has_volume():
+    names=docker(['volume','ls','--format','{{.Name}}'],'Не удалось получить список томов Docker.')
+    if VOLUME not in names.splitlines():
+        return False
+    labels=json.loads(docker(['volume','inspect',VOLUME],'Не удалось проверить том журнала.'))[0].get('Labels') or {}
+    if labels.get('com.docker.compose.project')!=PROJECT or labels.get('com.docker.compose.volume')!='journal':
+        raise Failure('Том '+VOLUME+' не помечен как том этого журнала. Данные не изменены.')
+    return True
+
+
+VOLUME_TOOL = """
+import hashlib, json, secrets, stat, sys
+from pathlib import Path
+from viewer.connection import SettingsStore
+
+key, expected = json.load(sys.stdin)
+path = Path('/data/rabbitmq.enc')
+try:
+    info = path.lstat()
+except FileNotFoundError:
+    if expected:
+        raise
+    print('empty')
+    sys.exit(0)
+if not stat.S_ISREG(info.st_mode):
+    sys.exit(1)
+if expected:
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        sys.exit(1)
+    backup = path.with_name('rabbitmq.enc.backup-' + secrets.token_hex(8))
+    path.rename(backup)
+    print(backup.name)
+else:
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    try:
+        target = SettingsStore(path, key).read()
+    except (RuntimeError, ValueError):
+        print(digest)
+    else:
+        if target is None:
+            sys.exit(1)
+        print('ok')
+"""
+
+
+def volume_tool(image, key='', archive=''):
+    mount='type=volume,source='+VOLUME+',target=/data,volume-nocopy'
+    if not archive:
+        mount+=',readonly'
+    result=docker(['run','--rm','-i','--pull','never','--network','none','--read-only',
+                   '--cap-drop','ALL','--security-opt','no-new-privileges:true','--user','10001:10001',
+                   '--mount',mount,'--entrypoint','python3',image,'-c',VOLUME_TOOL],
+                  'Не удалось обработать rabbitmq.enc. Проверьте том, доступ к файлу и состояние Docker.',
+                  stdin=json.dumps([key,archive]))
+    pattern=r'rabbitmq\.enc\.backup-[0-9a-f]{16}' if archive else r'ok|empty|[0-9a-f]{64}'
+    if not re.fullmatch(pattern,result):
+        raise Failure('Неожиданный ответ при проверке тома журнала.')
+    return result
+
+
+def saved_key(path):
+    if not path.is_file() or path.stat().st_size>1024*1024:
+        raise Failure('Укажите путь к прежнему файлу .env веб-журнала.')
+    keys=re.findall(r"""^[ \t]*VIEWER_KEY[ \t]*=[ \t]*(['"]?)([A-Za-z0-9_-]{43}=)\1[ \t]*(?:#.*)?$""",
+                    path.read_text(encoding='utf-8'),re.MULTILINE)
+    if len(keys)!=1:
+        raise Failure('В файле должен быть один ключ VIEWER_KEY веб-журнала.')
+    return keys[0][1]
+
+
+def check_settings(image, key, container_key, repair):
+    state=volume_tool(image,key)
+    if state in ('empty','ok'):
+        return key,''
+    if not repair:
+        raise Failure('Сохранённые настройки RabbitMQ не открываются с текущим VIEWER_KEY. '
+                      'Для восстановления выполните sudo bash start.sh --repair. Не удаляйте том или .env.')
+    if container_key and container_key!=key and volume_tool(image,container_key)=='ok':
+        print('Подошёл ключ из контейнера этого журнала. Подключение будет сохранено.')
+        return container_key,''
+    print('Текущий ключ не открывает rabbitmq.enc. Можно взять VIEWER_KEY из прежнего .env веб-журнала.')
+    source=prompt('Путь к прежнему .env веб-журнала (Enter, если файла нет)')
+    if source:
+        restored=saved_key(Path(source))
+        if volume_tool(image,restored)!='ok':
+            raise Failure('Этот ключ не открывает файл настроек. Проверьте резервную копию. Данные не изменены.')
+        print('Ключ проверен. Сохранённое подключение RabbitMQ восстановится при запуске.')
+        return restored,''
+    print('Зашифрованные настройки будут переименованы в томе журнала. История и активные ошибки останутся.')
+    print('Журнал возьмёт подключение из своего .env, если оно там есть. Иначе настройте RabbitMQ в браузере.')
+    if prompt('Введите ДА для перенастройки RabbitMQ или нажмите Enter для отмены').upper()!='ДА':
+        raise Failure('Перенастройка отменена. Данные не изменены.')
+    return key,state
+
+
+def archive_settings(cmd,digest):
+    docker([*cmd,'stop','journal'],'Не удалось остановить веб-журнал. Настройки не перемещены.')
+    if docker(['ps','-q','--filter','volume='+VOLUME],'Не удалось проверить том журнала.') or not has_volume():
+        raise Failure('Не удалось получить исключительный доступ к тому журнала.')
+    name=volume_tool(IMAGE,archive=digest)
+    print('Сохранена копия настроек в томе '+VOLUME+' в файле /data/'+name+'.')
 
 
 def offline_image():
@@ -162,7 +276,7 @@ def existing():
     return config,model['networks']['default'],service['ports'][0].get('host_ip','0.0.0.0'),int(service['ports'][0]['published'])
 
 
-def write_env(config, secret):
+def write_env(config, secret, backup=False):
     path=HERE/'.env'
     if path.is_symlink() or (path.exists() and (not path.is_file() or 'VIEW_NETWORK=' not in path.read_text())):
         raise Failure('В каталоге журнала уже есть посторонний .env. Используйте отдельный каталог.')
@@ -180,6 +294,12 @@ def write_env(config, secret):
                                 'Не удалось проверить конфигурацию журнала. Нужен Docker Compose 2.29 или новее.'))
         if normalized(model['services']['journal']['environment'])!=secret:
             raise Failure('Docker Compose изменил параметры при чтении. Проверьте специальные символы в настройках.')
+        if backup and path.exists():
+            with tempfile.NamedTemporaryFile('wb',dir=HERE,prefix='.env.backup-',delete=False) as copy:
+                copy.write(path.read_bytes())
+                copy.flush()
+                os.fsync(copy.fileno())
+            print('Предыдущий .env сохранён в '+copy.name+'.')
         os.replace(tmp,path)
     finally:
         if tmp is not None:
@@ -194,8 +314,12 @@ def main():
     parser.add_argument('--build',action='store_true',help='собрать образ из исходников через интернет')
     parser.add_argument('--port',type=int,help='порт журнала (8596)')
     parser.add_argument('--bind',help='IPv4-адрес веб-журнала на этом сервере')
-    parser.add_argument('--check',action='store_true',help='только проверить окружение без изменений')
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--check',action='store_true',help='только проверить окружение без изменений')
+    mode.add_argument('--repair',action='store_true',help='восстановить подключение или сохранить его отдельно и перенастроить')
     args=parser.parse_args()
+    if args.repair and (args.root or args.manual):
+        parser.error('Для восстановления используйте --repair отдельно от --root и --manual.')
     platform=docker(['version','--format','{{.Server.Os}}/{{.Server.Arch}}'],'Нет доступа к Docker. Запустите Docker и повторите с sudo.')
     if platform!='linux/amd64' and not args.build:
         raise Failure('Готовый образ рассчитан на Linux x86_64. Для другой архитектуры используйте --build.')
@@ -226,9 +350,27 @@ def main():
             raise Failure('Указаны не все параметры RabbitMQ.')
     if not re.fullmatch('[a-zA-Z0-9_.-]+',network):
         raise Failure('Неподдерживаемое имя сети Docker.')
-    check_installation(bind,port)
+    container_key=check_installation(bind,port)
     binary=None if args.build else offline_image()
     print(f'Сеть {network}, веб-интерфейс {bind}:{port}.',flush=True)
+    key=old.get('VIEWER_KEY','')
+    archive=''
+    volume=has_volume()
+    if volume:
+        image=IMAGE
+        if args.check:
+            images=docker(['image','ls','--format','{{.Repository}}:{{.Tag}}'],'Не удалось проверить образы Docker.')
+            image=next((i for i in (IMAGE,'rutoll-messages:1.1.0') if i in images.splitlines()),None)
+            if not image:
+                raise Failure('Найден том журнала, но нет локального образа для проверки ключа. '
+                              'Запустите sudo bash start.sh для загрузки образа и проверки ключа до записи .env.')
+        else:
+            load_image(binary)
+        key,archive=check_settings(image,key,container_key,args.repair)
+    if key and not re.fullmatch(r'[A-Za-z0-9_-]{43}=',key):
+        if not archive:
+            raise Failure('Проверьте формат VIEWER_KEY в .env веб-журнала.')
+        key=''
     if args.check:
         print('Проверки пройдены. Параметры RabbitMQ можно задать в веб-интерфейсе.')
         return
@@ -236,14 +378,19 @@ def main():
         cfg.update({k:old[k] for k in ADMIN_KEYS} if old else administrator())
     if not re.fullmatch(r'pbkdf2_sha256\$600000\$[a-f0-9]{32}\$[a-f0-9]{64}',cfg['RUTOLL_ADMIN_PASSWORD_HASH']):
         raise Failure('Проверьте формат RUTOLL_ADMIN_PASSWORD_HASH.')
-    key=old.get('VIEWER_KEY') or base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
-    cfg['VIEWER_KEY']=key
+    cfg['VIEWER_KEY']=key or base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
     config=dict(cfg,VIEW_BIND=bind,VIEW_PORT=str(port),VIEW_NETWORK=network,VIEW_EXTERNAL=str(external).lower())
-    load_image(binary)
-    write_env(config,cfg)
+    if not volume:
+        load_image(binary)
+    repaired=bool(archive or key!=old.get('VIEWER_KEY',''))
+    if not (args.repair and cfg==old and bind==previous_bind and port==previous_port):
+        write_env(config,cfg,backup=repaired)
     cmd=compose(HERE,'compose.yaml',HERE/'.env')
+    if archive:
+        archive_settings(cmd,archive)
     print('Запуск веб-журнала…',flush=True)
-    docker([*cmd,'up','-d','--pull','never','--no-build','--wait','--wait-timeout','70'],
+    recreate=['--force-recreate'] if repaired else []
+    docker([*cmd,'up','-d','--pull','never','--no-build',*recreate,'--wait','--wait-timeout','70','journal'],
            'Контейнер не запущен или не готов. Проверьте sudo docker compose logs --tail 40 journal.',timeout=130)
     host=bind if bind!='0.0.0.0' else (public if public and public not in ('127.0.0.1','localhost','0.0.0.0') else '<IP-сервера>')
     print(f'Откройте http://{host}:{port}/  Логин {cfg["RUTOLL_ADMIN_USER"]}.')
